@@ -10,6 +10,8 @@ from pydantic import BaseModel
 import requests
 import uvicorn
 
+BUILD_ID = "v2.1-live-portal"
+
 intents = discord.Intents.default()
 intents.members = True
 intents.message_content = True  # Required to read messages in the discharge channel
@@ -1390,7 +1392,7 @@ async def on_ready():
 
 
 # --- FastAPI Web Server & Dashboard ---
-app = FastAPI(title="Command & Group Portal")
+app = FastAPI(title="MPC Command & Group Portal")
 
 
 class WebCheckPayload(BaseModel):
@@ -1422,100 +1424,273 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MPC Command &amp; Group Portal</title>
   <style>
-    body { font-family: Arial, sans-serif; background: #0f1117; color: #f1f5f9; margin: 0; padding: 20px; }
-    .container { max-width: 820px; margin: 0 auto; }
-    .card { background: #181c26; border: 1px solid #2a3142; border-radius: 10px; padding: 18px; margin-bottom: 18px; }
-    h1, h2 { margin-top: 0; }
-    label { display: block; margin-top: 10px; font-size: 14px; color: #cbd5e1; }
-    input, select { width: 100%; padding: 9px; margin-top: 4px; border-radius: 6px; border: 1px solid #334155; background: #0f1117; color: #fff; box-sizing: border-box; }
-    button { margin-top: 14px; padding: 10px 16px; border: none; border-radius: 6px; background: #3b82f6; color: #fff; font-weight: bold; cursor: pointer; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0b0f19;
+      color: #f8fafc;
+      margin: 0;
+      padding: 18px;
+    }
+    .wrap { max-width: 860px; margin: 0 auto; }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      background: linear-gradient(135deg, #172033, #111827);
+      border: 1px solid #293548;
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin-bottom: 16px;
+    }
+    .pill {
+      display: inline-block;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: #1e293b;
+      color: #93c5fd;
+      border: 1px solid #334155;
+    }
+    .pill.ok { background: #064e3b; color: #6ee7b7; border-color: #059669; }
+    .pill.warn { background: #78350f; color: #fcd34d; border-color: #d97706; }
+    .pill.bad { background: #7f1d1d; color: #fca5a5; border-color: #dc2626; }
+    .grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
+    @media (min-width: 720px) { .grid.two { grid-template-columns: 1fr 1fr; } }
+    .card {
+      background: #131a29;
+      border: 1px solid #243044;
+      border-radius: 12px;
+      padding: 18px;
+    }
+    h1 { margin: 0 0 4px; font-size: 22px; }
+    h2 { margin: 0 0 12px; font-size: 17px; color: #e2e8f0; }
+    .sub { color: #94a3b8; font-size: 13px; margin: 0; }
+    label { display: block; margin-top: 10px; font-size: 13px; color: #cbd5e1; font-weight: 600; }
+    input, select {
+      width: 100%;
+      padding: 10px 12px;
+      margin-top: 5px;
+      border-radius: 8px;
+      border: 1px solid #334155;
+      background: #0b0f19;
+      color: #fff;
+      font-size: 14px;
+    }
+    button {
+      margin-top: 14px;
+      width: 100%;
+      padding: 11px 16px;
+      border: none;
+      border-radius: 8px;
+      background: #2563eb;
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button:hover { background: #1d4ed8; }
     button.danger { background: #dc2626; }
-    pre { background: #0b0d12; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 13px; }
+    button.danger:hover { background: #b91c1c; }
+    .result-box {
+      margin-top: 10px;
+      background: #0b0f19;
+      border: 1px solid #243044;
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .profile-row { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; }
+    .avatar {
+      width: 68px;
+      height: 68px;
+      border-radius: 10px;
+      border: 1px solid #334155;
+      object-fit: cover;
+      background: #1e293b;
+    }
+    .kv { font-size: 13px; line-height: 1.6; color: #e2e8f0; }
+    pre {
+      margin: 10px 0 0;
+      background: #090c14;
+      padding: 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      color: #94a3b8;
+      overflow-x: auto;
+    }
   </style>
 </head>
 <body>
-  <div class="container">
-    <h1>Command &amp; Group Portal</h1>
-    <p>Bot &amp; Web API status: <strong id="bot-status">Checking...</strong></p>
+  <div class="wrap">
+    <div class="topbar">
+      <div>
+        <h1>Military Police Corps — Command Portal</h1>
+        <p class="sub">Live Roblox &amp; Discord Operations • Build: <strong>v2.1-live-portal</strong></p>
+      </div>
+      <div>
+        <span id="bot-badge" class="pill">Checking Bot...</span>
+      </div>
+    </div>
 
-    <div class="card">
-      <h2>Background Check</h2>
+    <div class="card" style="margin-bottom:16px;">
+      <h2>1. Live Background &amp; Discharge Check</h2>
       <form id="check-form">
-        <label>Roblox Username <input name="username" required /></label>
-        <label>Discord ID (optional) <input name="discord_id" /></label>
-        <button type="submit">Run Check</button>
+        <div class="grid two">
+          <div>
+            <label>Roblox Username <input name="username" placeholder="Enter Roblox username" required /></label>
+          </div>
+          <div>
+            <label>Discord User ID (optional) <input name="discord_id" placeholder="e.g. 123456789012345678" /></label>
+          </div>
+        </div>
+        <button type="submit">Run Background Check</button>
       </form>
+      <div id="check-report" class="result-box" style="display:none;"></div>
     </div>
 
-    <div class="card">
-      <h2>Change Group Rank</h2>
-      <form id="rank-form">
-        <label>Roblox Username <input name="username" required /></label>
-        <label>Main Rank <input name="main_rank" required /></label>
-        <label>Division
-          <select name="division">
-            <option value="">None</option>
-            <option value="14th Brigade">14th Brigade</option>
-          </select>
-        </label>
-        <label>Division Rank (optional) <input name="division_rank" /></label>
-        <button type="submit">Update Rank</button>
-      </form>
+    <div class="grid two">
+      <div class="card">
+        <h2>2. Change Group Rank</h2>
+        <form id="rank-form">
+          <label>Roblox Username <input name="username" required /></label>
+          <label>Main Group Rank <input name="main_rank" placeholder="Exact Roblox rank name" required /></label>
+          <label>Division
+            <select name="division">
+              <option value="">None</option>
+              <option value="14th Brigade">14th Brigade</option>
+            </select>
+          </label>
+          <label>Division Rank (optional) <input name="division_rank" placeholder="Exact division rank name" /></label>
+          <button type="submit">Apply Rank Update</button>
+        </form>
+        <div id="rank-report" class="result-box" style="display:none;"></div>
+      </div>
+
+      <div class="card">
+        <h2>3. Kick From Group</h2>
+        <form id="kick-form">
+          <label>Roblox Username <input name="username" required /></label>
+          <label>Division
+            <select name="division">
+              <option value="">None</option>
+              <option value="14th Brigade">14th Brigade</option>
+            </select>
+          </label>
+          <label>Reason <input name="reason" value="Removed via Web Portal" /></label>
+          <button type="submit" class="danger">Execute Group Kick</button>
+        </form>
+        <div id="kick-report" class="result-box" style="display:none;"></div>
+      </div>
     </div>
 
-    <div class="card">
-      <h2>Kick From Group</h2>
-      <form id="kick-form">
-        <label>Roblox Username <input name="username" required /></label>
-        <label>Division
-          <select name="division">
-            <option value="">None</option>
-            <option value="14th Brigade">14th Brigade</option>
-          </select>
-        </label>
-        <label>Reason <input name="reason" value="Removed via Web Portal" /></label>
-        <button type="submit" class="danger">Kick Member</button>
-      </form>
-    </div>
-
-    <div class="card">
-      <h2>Output</h2>
-      <pre id="output">Ready.</pre>
+    <div class="card" style="margin-top:16px;">
+      <h2>Raw API Log</h2>
+      <pre id="raw-log">Waiting for action...</pre>
     </div>
   </div>
 
   <script>
-    const out = document.getElementById("output");
-    function show(data) { out.textContent = JSON.stringify(data, null, 2); }
+    const rawLog = document.getElementById("raw-log");
+    function logRaw(obj) {
+      rawLog.textContent = JSON.stringify(obj, null, 2);
+    }
 
-    fetch("/api/health").then(r => r.json()).then(d => {
-      document.getElementById("bot-status").textContent = d.bot_online ? "Online" : "Starting / Offline";
-    }).catch(() => {
-      document.getElementById("bot-status").textContent = "Error";
-    });
+    async function refreshHealth() {
+      const badge = document.getElementById("bot-badge");
+      try {
+        const res = await fetch("/api/health");
+        const data = await res.json();
+        if (data.bot_online) {
+          badge.textContent = "Discord Bot: Online";
+          badge.className = "pill ok";
+        } else {
+          badge.textContent = "Discord Bot: Connecting";
+          badge.className = "pill warn";
+        }
+      } catch (err) {
+        badge.textContent = "API Unreachable";
+        badge.className = "pill bad";
+      }
+    }
+    refreshHealth();
+    setInterval(refreshHealth, 10000);
 
     document.getElementById("check-form").addEventListener("submit", async (e) => {
       e.preventDefault();
+      const report = document.getElementById("check-report");
+      report.style.display = "block";
+      report.innerHTML = "Running live check...";
       const body = Object.fromEntries(new FormData(e.target).entries());
-      const res = await fetch("/api/check", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
-      show(await res.json());
+      const res = await fetch("/api/check", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      logRaw(data);
+      if (!res.ok) {
+        report.innerHTML = `<span class="pill bad">Error</span> ${data.detail || "Check failed"}`;
+        return;
+      }
+      const badgeClass = data.discharge_count > 0 ? "bad" : (data.account_age_days < 30 ? "warn" : "ok");
+      report.innerHTML = `
+        <div class="profile-row">
+          <img class="avatar" src="${data.avatar_url}" alt="Avatar" />
+          <div>
+            <div><strong>${data.username}</strong> (${data.display_name}) • ID: <code>${data.roblox_user_id}</code></div>
+            <div style="margin-top:6px;"><span class="pill ${badgeClass}">${data.risk_status}</span></div>
+          </div>
+        </div>
+        <div class="kv">
+          <strong>Current Rank:</strong> ${data.current_rank}<br/>
+          <strong>Account Age:</strong> ${data.account_age_days} days<br/>
+          <strong>Discharges Found:</strong> ${data.discharge_count}<br/>
+          <strong>Discharge Summary:</strong> ${data.discharge_log_summary}<br/>
+          <strong>Aliases:</strong> ${(data.aliases || []).join(", ")}
+        </div>
+      `;
     });
 
     document.getElementById("rank-form").addEventListener("submit", async (e) => {
       e.preventDefault();
+      const report = document.getElementById("rank-report");
+      report.style.display = "block";
+      report.innerHTML = "Updating rank...";
       const raw = Object.fromEntries(new FormData(e.target).entries());
       if (!raw.division) raw.division = null;
       if (!raw.division_rank) raw.division_rank = null;
-      const res = await fetch("/api/rank", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(raw) });
-      show(await res.json());
+      const res = await fetch("/api/rank", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(raw)
+      });
+      const data = await res.json();
+      logRaw(data);
+      report.innerHTML = res.ok
+        ? `<span class="pill ok">Updated</span> <strong>${data.username}</strong> → ${data.main_rank}${data.division ? " (" + data.division + ")" : ""}`
+        : `<span class="pill bad">Failed</span> ${data.detail || "Rank update error"}`;
     });
 
     document.getElementById("kick-form").addEventListener("submit", async (e) => {
       e.preventDefault();
+      const report = document.getElementById("kick-report");
+      report.style.display = "block";
+      report.innerHTML = "Processing kick...";
       const raw = Object.fromEntries(new FormData(e.target).entries());
       if (!raw.division) raw.division = null;
-      const res = await fetch("/api/kick", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(raw) });
-      show(await res.json());
+      const res = await fetch("/api/kick", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(raw)
+      });
+      const data = await res.json();
+      logRaw(data);
+      report.innerHTML = res.ok
+        ? `<span class="pill ok">Processed</span> Kick executed for <strong>${data.username}</strong>`
+        : `<span class="pill bad">Failed</span> ${data.detail || "Kick error"}`;
     });
   </script>
 </body>
@@ -1530,7 +1705,12 @@ async def home_page():
 
 @app.get("/api/health")
 async def api_health():
-  return {"ok": True, "bot_online": bot.is_ready()}
+  return {"ok": True, "bot_online": bot.is_ready(), "build": BUILD_ID}
+
+
+@app.get("/api/version")
+async def api_version():
+  return {"build": BUILD_ID, "bot_online": bot.is_ready()}
 
 
 @app.post("/api/check")
@@ -1559,6 +1739,7 @@ async def api_check(payload: WebCheckPayload):
       "roblox_user_id": roblox_user_id,
       "username": resolved_name,
       "display_name": bg["roblox_display"],
+      "avatar_url": f"https://www.roblox.com/headshot-thumbnail/image?userId={roblox_user_id}&width=420&height=420&format=png",
       "account_age_days": bg["account_age_days"],
       "current_rank": bg["current_rank"],
       "discharge_count": bg["discharge_count"],
