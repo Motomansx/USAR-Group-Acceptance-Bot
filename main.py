@@ -4,20 +4,13 @@ import os
 import discord
 from discord import app_commands
 from discord.ext import commands
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
 import requests
-import uvicorn
-
-BUILD_ID = "v2.1-live-portal"
 
 intents = discord.Intents.default()
 intents.members = True
 intents.message_content = True  # Required to read messages in the discharge channel
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-DISCORD_BOT_TOKEN = os.getenv("DISCORD_BOT_TOKEN")
 ROBLOX_API_KEY = os.getenv("ROBLOX_API_KEY")
 ROBLOX_COOKIE = os.getenv("ROBLOX_COOKIE")  # Needed for kicking via Groups v1 API
 
@@ -80,14 +73,10 @@ async def resolve_roblox_user(username: str) -> tuple[int | None, str]:
 
 
 async def scan_discharge_records(
-    guild: discord.Guild | None,
-    username: str,
-    discord_member: discord.Member | discord.User | None,
+    guild: discord.Guild, username: str, discord_member: discord.Member
 ) -> dict:
   """Scans the discharge channel for structured logs matching the user's name or Discord ID."""
   discharge_data = {"count": 0, "recent_log": "No recorded discharges found."}
-  if not guild:
-    return discharge_data
 
   channel = guild.get_channel(DISCHARGE_CHANNEL_ID)
   if not channel:
@@ -101,17 +90,20 @@ async def scan_discharge_records(
     latest_match_text = None
 
     target_username = username.lower().strip()
-    target_discord_id = str(discord_member.id) if discord_member else ""
+    target_discord_id = str(discord_member.id)
 
+    # Scan up to the last 250 messages in the discharge channel
     async for message in channel.history(limit=250):
       content = message.content
       content_lower = content.lower()
 
       is_match = False
 
-      if target_discord_id and target_discord_id in content_lower:
+      # 1. Check if the exact Discord ID is mentioned
+      if target_discord_id in content_lower:
         is_match = True
       else:
+        # 2. Parse line by line to handle formats like "Name: wddwadadwad22" or similar fields
         for line in content.split("\n"):
           clean_line = (
               line.replace("*", "")
@@ -165,8 +157,8 @@ async def scan_discharge_records(
 
 
 async def fetch_security_background_check(
-    guild: discord.Guild | None,
-    discord_member: discord.Member | discord.User | None,
+    guild: discord.Guild,
+    discord_member: discord.Member,
     username: str,
     roblox_user_id: int,
     group_id: str,
@@ -182,6 +174,7 @@ async def fetch_security_background_check(
       "total_xp": 0,
   }
 
+  # 1. Roblox Identity & Account Age Check
   try:
     user_info_url = f"https://users.roblox.com/v1/users/{roblox_user_id}"
     user_resp = await asyncio.to_thread(
@@ -198,6 +191,7 @@ async def fetch_security_background_check(
   except Exception:
     pass
 
+  # Badges count check
   try:
     badges_url = (
         f"https://badges.roblox.com/v1/users/{roblox_user_id}/badges?limit=10"
@@ -208,6 +202,7 @@ async def fetch_security_background_check(
   except Exception:
     pass
 
+  # Alias history check
   try:
     aliases_url = (
         f"https://users.roblox.com/v1/users/{roblox_user_id}/username-history"
@@ -220,6 +215,7 @@ async def fetch_security_background_check(
   except Exception:
     pass
 
+  # 2. Group Status & Rank Check
   try:
     group_roles_url = (
         f"https://groups.roblox.com/v1/users/{roblox_user_id}/groups/roles"
@@ -235,17 +231,17 @@ async def fetch_security_background_check(
   except Exception:
     data["current_rank"] = "Unknown"
 
+  # 3. Discharge Records Scan
   discharge_info = await scan_discharge_records(guild, username, discord_member)
   data["discharge_count"] = discharge_info["count"]
   data["discharge_log_summary"] = discharge_info["recent_log"]
 
-  data["discord_user"] = str(discord_member) if discord_member else "Not Linked"
-  data["discord_created"] = (
-      getattr(discord_member, "created_at", None) or datetime.now(timezone.utc)
-  )
-  joined_at = getattr(discord_member, "joined_at", None) if discord_member else None
+  # 4. Discord Identity & Timestamps
+  data["discord_user"] = str(discord_member)
+  data["discord_created"] = discord_member.created_at
+  joined_at = getattr(discord_member, "joined_at", None)
   data["discord_joined"] = joined_at if joined_at else datetime.now(timezone.utc)
-  member_roles = getattr(discord_member, "roles", []) if discord_member else []
+  member_roles = getattr(discord_member, "roles", [])
   data["clearance_roles"] = [
       r.name for r in member_roles if r.name != "@everyone"
   ]
@@ -506,6 +502,7 @@ class HighCommandReviewView(discord.ui.View):
         command_info["divisions"].get(self.division) if self.division else None
     )
 
+    # 1. Update Main Group Rank
     main_role_id = await get_target_role_id(main_group_id, self.main_rank)
     if not main_role_id:
       await interaction.followup.send(
@@ -524,6 +521,7 @@ class HighCommandReviewView(discord.ui.View):
       )
       return
 
+    # 2. Update Division Group Rank (if division and division rank are provided)
     if division_id and self.division_rank and self.division_rank != "None":
       div_role_id = await get_target_role_id(division_id, self.division_rank)
       if div_role_id:
@@ -1003,6 +1001,7 @@ async def grouprequest(
   )
 
 
+# Group & Security Background Check Command
 @bot.tree.command(
     name="groupcheck",
     description="Run a background, group rank, and discharge check on a user.",
@@ -1183,6 +1182,7 @@ async def groupcheck(
   await interaction.followup.send(embed=embed)
 
 
+# Direct Group Rank Update Command (Restricted to Accepters/Admins)
 @bot.tree.command(
     name="changerank",
     description="Directly change a member's rank in a group/division.",
@@ -1237,6 +1237,7 @@ async def changerank(
       command_info["divisions"].get(division.name) if division else None
   )
 
+  # 1. Update Main Group Rank
   main_role_id = await get_target_role_id(main_group_id, main_rank)
   if not main_role_id:
     await interaction.followup.send(
@@ -1255,6 +1256,7 @@ async def changerank(
     )
     return
 
+  # 2. Update Division Group Rank (if selected)
   if division_id and division_rank and division_rank != "None":
     div_role_id = await get_target_role_id(division_id, division_rank)
     if div_role_id:
@@ -1279,6 +1281,7 @@ async def changerank(
   )
 
 
+# Kick Member from Group and/or Division Command
 @bot.tree.command(
     name="kickgroup",
     description="Kick a Roblox user from a group and/or division.",
@@ -1391,446 +1394,4 @@ async def on_ready():
     print(f"Failed to sync commands: {e}")
 
 
-# --- FastAPI Web Server & Dashboard ---
-app = FastAPI(title="MPC Command & Group Portal")
-
-
-class WebCheckPayload(BaseModel):
-  username: str
-  discord_id: str | None = None
-  command: str = "Military Police Corps"
-
-
-class WebRankPayload(BaseModel):
-  username: str
-  command: str = "Military Police Corps"
-  main_rank: str
-  division: str | None = None
-  division_rank: str | None = None
-
-
-class WebKickPayload(BaseModel):
-  username: str
-  command: str = "Military Police Corps"
-  division: str | None = None
-  kick_main_group: bool = True
-  reason: str = "Removed via Web Portal"
-
-
-DASHBOARD_HTML = """<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MPC Command &amp; Group Portal</title>
-  <style>
-    * { box-sizing: border-box; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #0b0f19;
-      color: #f8fafc;
-      margin: 0;
-      padding: 18px;
-    }
-    .wrap { max-width: 860px; margin: 0 auto; }
-    .topbar {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 10px;
-      background: linear-gradient(135deg, #172033, #111827);
-      border: 1px solid #293548;
-      border-radius: 12px;
-      padding: 16px 18px;
-      margin-bottom: 16px;
-    }
-    .pill {
-      display: inline-block;
-      padding: 5px 10px;
-      border-radius: 999px;
-      font-size: 12px;
-      font-weight: 700;
-      background: #1e293b;
-      color: #93c5fd;
-      border: 1px solid #334155;
-    }
-    .pill.ok { background: #064e3b; color: #6ee7b7; border-color: #059669; }
-    .pill.warn { background: #78350f; color: #fcd34d; border-color: #d97706; }
-    .pill.bad { background: #7f1d1d; color: #fca5a5; border-color: #dc2626; }
-    .grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
-    @media (min-width: 720px) { .grid.two { grid-template-columns: 1fr 1fr; } }
-    .card {
-      background: #131a29;
-      border: 1px solid #243044;
-      border-radius: 12px;
-      padding: 18px;
-    }
-    h1 { margin: 0 0 4px; font-size: 22px; }
-    h2 { margin: 0 0 12px; font-size: 17px; color: #e2e8f0; }
-    .sub { color: #94a3b8; font-size: 13px; margin: 0; }
-    label { display: block; margin-top: 10px; font-size: 13px; color: #cbd5e1; font-weight: 600; }
-    input, select {
-      width: 100%;
-      padding: 10px 12px;
-      margin-top: 5px;
-      border-radius: 8px;
-      border: 1px solid #334155;
-      background: #0b0f19;
-      color: #fff;
-      font-size: 14px;
-    }
-    button {
-      margin-top: 14px;
-      width: 100%;
-      padding: 11px 16px;
-      border: none;
-      border-radius: 8px;
-      background: #2563eb;
-      color: #fff;
-      font-weight: 700;
-      font-size: 14px;
-      cursor: pointer;
-    }
-    button:hover { background: #1d4ed8; }
-    button.danger { background: #dc2626; }
-    button.danger:hover { background: #b91c1c; }
-    .result-box {
-      margin-top: 10px;
-      background: #0b0f19;
-      border: 1px solid #243044;
-      border-radius: 10px;
-      padding: 14px;
-    }
-    .profile-row { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; }
-    .avatar {
-      width: 68px;
-      height: 68px;
-      border-radius: 10px;
-      border: 1px solid #334155;
-      object-fit: cover;
-      background: #1e293b;
-    }
-    .kv { font-size: 13px; line-height: 1.6; color: #e2e8f0; }
-    pre {
-      margin: 10px 0 0;
-      background: #090c14;
-      padding: 10px;
-      border-radius: 8px;
-      font-size: 12px;
-      color: #94a3b8;
-      overflow-x: auto;
-    }
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <div class="topbar">
-      <div>
-        <h1>Military Police Corps — Command Portal</h1>
-        <p class="sub">Live Roblox &amp; Discord Operations • Build: <strong>v2.1-live-portal</strong></p>
-      </div>
-      <div>
-        <span id="bot-badge" class="pill">Checking Bot...</span>
-      </div>
-    </div>
-
-    <div class="card" style="margin-bottom:16px;">
-      <h2>1. Live Background &amp; Discharge Check</h2>
-      <form id="check-form">
-        <div class="grid two">
-          <div>
-            <label>Roblox Username <input name="username" placeholder="Enter Roblox username" required /></label>
-          </div>
-          <div>
-            <label>Discord User ID (optional) <input name="discord_id" placeholder="e.g. 123456789012345678" /></label>
-          </div>
-        </div>
-        <button type="submit">Run Background Check</button>
-      </form>
-      <div id="check-report" class="result-box" style="display:none;"></div>
-    </div>
-
-    <div class="grid two">
-      <div class="card">
-        <h2>2. Change Group Rank</h2>
-        <form id="rank-form">
-          <label>Roblox Username <input name="username" required /></label>
-          <label>Main Group Rank <input name="main_rank" placeholder="Exact Roblox rank name" required /></label>
-          <label>Division
-            <select name="division">
-              <option value="">None</option>
-              <option value="14th Brigade">14th Brigade</option>
-            </select>
-          </label>
-          <label>Division Rank (optional) <input name="division_rank" placeholder="Exact division rank name" /></label>
-          <button type="submit">Apply Rank Update</button>
-        </form>
-        <div id="rank-report" class="result-box" style="display:none;"></div>
-      </div>
-
-      <div class="card">
-        <h2>3. Kick From Group</h2>
-        <form id="kick-form">
-          <label>Roblox Username <input name="username" required /></label>
-          <label>Division
-            <select name="division">
-              <option value="">None</option>
-              <option value="14th Brigade">14th Brigade</option>
-            </select>
-          </label>
-          <label>Reason <input name="reason" value="Removed via Web Portal" /></label>
-          <button type="submit" class="danger">Execute Group Kick</button>
-        </form>
-        <div id="kick-report" class="result-box" style="display:none;"></div>
-      </div>
-    </div>
-
-    <div class="card" style="margin-top:16px;">
-      <h2>Raw API Log</h2>
-      <pre id="raw-log">Waiting for action...</pre>
-    </div>
-  </div>
-
-  <script>
-    const rawLog = document.getElementById("raw-log");
-    function logRaw(obj) {
-      rawLog.textContent = JSON.stringify(obj, null, 2);
-    }
-
-    async function refreshHealth() {
-      const badge = document.getElementById("bot-badge");
-      try {
-        const res = await fetch("/api/health");
-        const data = await res.json();
-        if (data.bot_online) {
-          badge.textContent = "Discord Bot: Online";
-          badge.className = "pill ok";
-        } else {
-          badge.textContent = "Discord Bot: Connecting";
-          badge.className = "pill warn";
-        }
-      } catch (err) {
-        badge.textContent = "API Unreachable";
-        badge.className = "pill bad";
-      }
-    }
-    refreshHealth();
-    setInterval(refreshHealth, 10000);
-
-    document.getElementById("check-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const report = document.getElementById("check-report");
-      report.style.display = "block";
-      report.innerHTML = "Running live check...";
-      const body = Object.fromEntries(new FormData(e.target).entries());
-      const res = await fetch("/api/check", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify(body)
-      });
-      const data = await res.json();
-      logRaw(data);
-      if (!res.ok) {
-        report.innerHTML = `<span class="pill bad">Error</span> ${data.detail || "Check failed"}`;
-        return;
-      }
-      const badgeClass = data.discharge_count > 0 ? "bad" : (data.account_age_days < 30 ? "warn" : "ok");
-      report.innerHTML = `
-        <div class="profile-row">
-          <img class="avatar" src="${data.avatar_url}" alt="Avatar" />
-          <div>
-            <div><strong>${data.username}</strong> (${data.display_name}) • ID: <code>${data.roblox_user_id}</code></div>
-            <div style="margin-top:6px;"><span class="pill ${badgeClass}">${data.risk_status}</span></div>
-          </div>
-        </div>
-        <div class="kv">
-          <strong>Current Rank:</strong> ${data.current_rank}<br/>
-          <strong>Account Age:</strong> ${data.account_age_days} days<br/>
-          <strong>Discharges Found:</strong> ${data.discharge_count}<br/>
-          <strong>Discharge Summary:</strong> ${data.discharge_log_summary}<br/>
-          <strong>Aliases:</strong> ${(data.aliases || []).join(", ")}
-        </div>
-      `;
-    });
-
-    document.getElementById("rank-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const report = document.getElementById("rank-report");
-      report.style.display = "block";
-      report.innerHTML = "Updating rank...";
-      const raw = Object.fromEntries(new FormData(e.target).entries());
-      if (!raw.division) raw.division = null;
-      if (!raw.division_rank) raw.division_rank = null;
-      const res = await fetch("/api/rank", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify(raw)
-      });
-      const data = await res.json();
-      logRaw(data);
-      report.innerHTML = res.ok
-        ? `<span class="pill ok">Updated</span> <strong>${data.username}</strong> → ${data.main_rank}${data.division ? " (" + data.division + ")" : ""}`
-        : `<span class="pill bad">Failed</span> ${data.detail || "Rank update error"}`;
-    });
-
-    document.getElementById("kick-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const report = document.getElementById("kick-report");
-      report.style.display = "block";
-      report.innerHTML = "Processing kick...";
-      const raw = Object.fromEntries(new FormData(e.target).entries());
-      if (!raw.division) raw.division = null;
-      const res = await fetch("/api/kick", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify(raw)
-      });
-      const data = await res.json();
-      logRaw(data);
-      report.innerHTML = res.ok
-        ? `<span class="pill ok">Processed</span> Kick executed for <strong>${data.username}</strong>`
-        : `<span class="pill bad">Failed</span> ${data.detail || "Kick error"}`;
-    });
-  </script>
-</body>
-</html>
-"""
-
-
-@app.get("/", response_class=HTMLResponse)
-async def home_page():
-  return DASHBOARD_HTML
-
-
-@app.get("/api/health")
-async def api_health():
-  return {"ok": True, "bot_online": bot.is_ready(), "build": BUILD_ID}
-
-
-@app.get("/api/version")
-async def api_version():
-  return {"build": BUILD_ID, "bot_online": bot.is_ready()}
-
-
-@app.post("/api/check")
-async def api_check(payload: WebCheckPayload):
-  roblox_user_id, resolved_name = await resolve_roblox_user(payload.username)
-  if not roblox_user_id:
-    raise HTTPException(status_code=404, detail="Roblox user not found.")
-
-  cmd_info = COMMAND_IDS.get(payload.command)
-  if not cmd_info:
-    raise HTTPException(status_code=400, detail="Invalid command selection.")
-
-  guild = bot.get_guild(TARGET_GUILD_ID)
-  member = None
-  if guild and payload.discord_id:
-    try:
-      uid = int(payload.discord_id.strip())
-      member = guild.get_member(uid) or await bot.fetch_user(uid)
-    except Exception:
-      member = None
-
-  bg = await fetch_security_background_check(
-      guild, member, resolved_name, roblox_user_id, cmd_info["main_id"]
-  )
-  return {
-      "roblox_user_id": roblox_user_id,
-      "username": resolved_name,
-      "display_name": bg["roblox_display"],
-      "avatar_url": f"https://www.roblox.com/headshot-thumbnail/image?userId={roblox_user_id}&width=420&height=420&format=png",
-      "account_age_days": bg["account_age_days"],
-      "current_rank": bg["current_rank"],
-      "discharge_count": bg["discharge_count"],
-      "discharge_log_summary": bg["discharge_log_summary"],
-      "risk_status": bg["risk_status"],
-      "aliases": bg["aliases"],
-  }
-
-
-@app.post("/api/rank")
-async def api_rank(payload: WebRankPayload):
-  roblox_user_id, resolved_name = await resolve_roblox_user(payload.username)
-  if not roblox_user_id:
-    raise HTTPException(status_code=404, detail="Roblox user not found.")
-
-  cmd_info = COMMAND_IDS.get(payload.command)
-  if not cmd_info:
-    raise HTTPException(status_code=400, detail="Invalid command selection.")
-
-  main_group_id = cmd_info["main_id"]
-  main_role_id = await get_target_role_id(main_group_id, payload.main_rank)
-  if not main_role_id:
-    raise HTTPException(status_code=404, detail="Main rank role not found.")
-
-  ok, msg = await apply_group_rank(main_group_id, roblox_user_id, main_role_id)
-  if not ok:
-    raise HTTPException(status_code=400, detail=msg)
-
-  div_result = None
-  if payload.division and payload.division_rank and payload.division_rank != "None":
-    div_id = cmd_info["divisions"].get(payload.division)
-    if div_id:
-      div_role_id = await get_target_role_id(div_id, payload.division_rank)
-      if not div_role_id:
-        raise HTTPException(status_code=404, detail="Division rank role not found.")
-      div_ok, div_msg = await apply_group_rank(div_id, roblox_user_id, div_role_id)
-      if not div_ok:
-        raise HTTPException(status_code=400, detail=div_msg)
-      div_result = f"{payload.division} -> {payload.division_rank}"
-
-  return {
-      "status": "updated",
-      "username": resolved_name,
-      "main_rank": payload.main_rank,
-      "division": div_result,
-  }
-
-
-@app.post("/api/kick")
-async def api_kick(payload: WebKickPayload):
-  roblox_user_id, resolved_name = await resolve_roblox_user(payload.username)
-  if not roblox_user_id:
-    raise HTTPException(status_code=404, detail="Roblox user not found.")
-
-  cmd_info = COMMAND_IDS.get(payload.command)
-  if not cmd_info:
-    raise HTTPException(status_code=400, detail="Invalid command selection.")
-
-  results = []
-  if payload.kick_main_group:
-    ok, msg = await kick_from_group(cmd_info["main_id"], roblox_user_id)
-    results.append({"group": payload.command, "ok": ok, "detail": msg})
-
-  if payload.division:
-    div_id = cmd_info["divisions"].get(payload.division)
-    if div_id:
-      ok, msg = await kick_from_group(div_id, roblox_user_id)
-      results.append({"group": payload.division, "ok": ok, "detail": msg})
-
-  return {
-      "username": resolved_name,
-      "reason": payload.reason,
-      "results": results,
-  }
-
-
-async def main():
-  if not DISCORD_BOT_TOKEN:
-    raise RuntimeError("Missing DISCORD_BOT_TOKEN environment variable.")
-
-  port = int(os.getenv("PORT", "8000"))
-  server_config = uvicorn.Config(
-      app, host="0.0.0.0", port=port, log_level="info"
-  )
-  server = uvicorn.Server(server_config)
-
-  await asyncio.gather(
-      bot.start(DISCORD_BOT_TOKEN),
-      server.serve(),
-  )
-
-
-if __name__ == "__main__":
-  asyncio.run(main())
+bot.run(os.getenv("DISCORD_BOT_TOKEN"))
